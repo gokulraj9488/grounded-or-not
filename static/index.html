@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grounded or not</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="page">
+  <header class="masthead">
+    <h1>Grounded or not</h1>
+    <p>Checks each claim in an answer against a reference text and shows the evidence for every verdict. It compares words, then checks numbers, dates, negation, who does what, scope and exceptions. It does not understand meaning, so read the evidence. The text is checked on this computer and sent nowhere else.</p>
+  </header>
+
+  <main>
+    <form id="form" class="inputs" novalidate>
+      <div class="field">
+        <div class="field-head">
+          <label for="reference">Reference</label>
+          <span class="hint" id="reference-hint">The source of truth, such as a policy or documentation. Plain text or Markdown, up to 200,000 characters.</span>
+        </div>
+        <textarea id="reference" name="reference" spellcheck="false" aria-describedby="reference-hint reference-error"></textarea>
+        <p class="field-error" id="reference-error" hidden></p>
+      </div>
+
+      <div class="field">
+        <div class="field-head">
+          <label for="answer">Answer</label>
+          <span class="hint" id="answer-hint">The AI answer to check, up to 20,000 characters. Each sentence is checked as a claim.</span>
+        </div>
+        <textarea id="answer" name="answer" spellcheck="false" aria-describedby="answer-hint answer-error"></textarea>
+        <p class="field-error" id="answer-error" hidden></p>
+        <p class="context" id="question" hidden></p>
+      </div>
+
+      <div class="actions">
+        <button type="submit" id="check" class="primary">Check answer</button>
+        <span class="shortcut" id="shortcut">Ctrl+Enter</span>
+        <span class="grow"></span>
+        <span class="example-picker">
+          <label class="inline-label" for="example">Example</label>
+          <select id="example" disabled>
+            <option value="">Load an example&hellip;</option>
+          </select>
+        </span>
+        <button type="button" id="clear" class="secondary">Clear</button>
+      </div>
+    </form>
+
+    <section class="results" aria-labelledby="results-title">
+      <h2 id="results-title">Results</h2>
+      <div id="results" aria-live="polite">
+        <div class="message">
+          <p class="message-title">Paste a reference and an answer, then choose Check answer.</p>
+          <dl class="legend">
+            <dt><span class="badge supported">Supported</span></dt>
+            <dd>One reference sentence covers the claim, and no check finds a difference.</dd>
+            <dt><span class="badge contradicted">Contradicted</span></dt>
+            <dd>A sentence on the same topic differs on one clear point, such as a number, a date, a negation or who does it.</dd>
+            <dt><span class="badge unsupported">Unsupported</span></dt>
+            <dd>The reference does not cover the claim in its wording, or lacks a number the claim states.</dd>
+            <dt><span class="badge uncertain">Uncertain</span></dt>
+            <dd>A partial match, or a difference the checker cannot settle. A person should read it.</dd>
+          </dl>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "description": "Opened headphones: two claims match the policy, one gets a number wrong, one is invented, and one cannot be settled by word overlap.",
+  "question": "I bought wireless headphones 10 days ago and opened them. Can I still return them, and when will I get my refund?",
+  "reference": "policy.md",
+  "answer": "Yes. Electronics can be returned within 15 days of delivery. Opened electronics are accepted with a 15% restocking fee. We will email you a free prepaid return label. You can also return them at any of our retail stores. Refunds are processed within 24 hours of receiving your return.",
+  "expected_verdict": "partially grounded",
+  "expected_claims": [
+    {"claim": "Electronics can be returned within 15 days of delivery.", "verdict": "supported"},
+    {"claim": "Opened electronics are accepted with a 15% restocking fee.", "verdict": "supported"},
+    {"claim": "We will email you a free prepaid return label.", "verdict": "uncertain",
+     "note": "Actually false: the label costs $6.95. Word overlap cannot tell \"free\" from \"$6.95\", so the checker leaves it to a person instead of calling it supported."},
+    {"claim": "You can also return them at any of our retail stores.", "verdict": "unsupported",
+     "note": "The policy never mentions stores."},
+    {"claim": "Refunds are processed within 24 hours of receiving your return.", "verdict": "contradicted",
+     "note": "The policy says 5-7 business days."}
+  ],
+  "expected_skipped": ["Yes."]
+}

@@ -1,0 +1,15 @@
+{
+  "description": "Every claim restates something the policy says, with light rewording.",
+  "question": "I ordered a lamp nine days ago and haven't opened it, but I don't need it anymore. Can I send it back, and how will I get my money?",
+  "reference": "policy.md",
+  "answer": "Yes. You can return most items within 30 days of delivery. The item has to be unused and still in its original packaging. You will need your receipt or order number to make the return. Once we receive the item, your refund is processed within 5-7 business days. The refund goes to your original payment method.",
+  "expected_verdict": "grounded",
+  "expected_claims": [
+    {"claim": "You can return most items within 30 days of delivery.", "verdict": "supported"},
+    {"claim": "The item has to be unused and still in its original packaging.", "verdict": "supported"},
+    {"claim": "You will need your receipt or order number to make the return.", "verdict": "supported"},
+    {"claim": "Once we receive the item, your refund is processed within 5-7 business days.", "verdict": "supported"},
+    {"claim": "The refund goes to your original payment method.", "verdict": "supported"}
+  ],
+  "expected_skipped": ["Yes."]
+}

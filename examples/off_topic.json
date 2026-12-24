@@ -1,0 +1,14 @@
+{
+  "description": "Stretch case: asked about returns, the assistant answers with product specifications that the policy says nothing about.",
+  "question": "Can I return my headphones?",
+  "reference": "policy.md",
+  "answer": "Our headphones have 40 hours of battery life. They connect over Bluetooth 5.3 and include a USB-C charging cable. You can pair them with two devices at the same time.",
+  "expected_verdict": "not grounded",
+  "expected_claims": [
+    {"claim": "Our headphones have 40 hours of battery life.", "verdict": "unsupported"},
+    {"claim": "They connect over Bluetooth 5.3 and include a USB-C charging cable.", "verdict": "unsupported",
+     "note": "\"charging\" matches \"charges\" in the policy, which is not enough to count as related."},
+    {"claim": "You can pair them with two devices at the same time.", "verdict": "unsupported"}
+  ],
+  "expected_skipped": []
+}

@@ -1,0 +1,16 @@
+{
+  "description": "Stretch case: every claim is about something the policy covers, but it says the opposite or gives the wrong number.",
+  "question": "Can I return a gift card I never used? And how long do I have to return a laptop?",
+  "reference": "policy.md",
+  "answer": "Gift cards can be returned if they are unused. Electronics can be returned within 30 days of delivery. Original shipping charges are refundable as well.",
+  "expected_verdict": "not grounded",
+  "expected_claims": [
+    {"claim": "Gift cards can be returned if they are unused.", "verdict": "contradicted",
+     "note": "The policy says gift cards cannot be returned."},
+    {"claim": "Electronics can be returned within 30 days of delivery.", "verdict": "contradicted",
+     "note": "The policy gives electronics 15 days."},
+    {"claim": "Original shipping charges are refundable as well.", "verdict": "contradicted",
+     "note": "The policy says they are not refundable."}
+  ],
+  "expected_skipped": []
+}
