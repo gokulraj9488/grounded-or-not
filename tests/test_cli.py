@@ -40,6 +40,25 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(claim["evidence"], "Refunds are processed within 5-7 business days after we receive "
                                             "the returned item.")
 
+    def test_the_question_is_context_for_possible_omissions(self):
+        gift_cards = "Gift cards, downloadable software, and personalized items cannot be returned."
+        answer = "Most items can be returned within 30 days of delivery."
+        result = run("--reference", POLICY, "--question", "Can I return a gift card?", "--answer", answer)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Possible omissions (reference sentences the answer may have left out):\n"
+                      f'- [NOT ADDRESSED] "{gift_cards}"\n  why: shares "gift", "cards" with the question', result.stdout)
+        self.assertNotIn("gift card?", result.stdout.split("Possible omissions")[0])  # not checked as a claim
+        self.assertNotIn("No question was given", result.stdout)
+        result = run("--reference", POLICY, "--question", "Can I return a gift card?", "--answer", answer, "--json")
+        report = json.loads(result.stdout)
+        self.assertEqual(report["omissions"], [{"sentence": gift_cards, "kind": "not addressed",
+                                                "reason": report["omissions"][0]["reason"]}])
+        self.assertEqual(report["counts"]["supported"], 1)
+        result = run("--reference", POLICY, "--answer", answer)
+        self.assertTrue(result.stdout.endswith("\nPossible omissions: none found.\n"
+                                               "No question was given, so relevance was judged from the answer alone.\n"),
+                        result.stdout)
+
     def test_answer_file_may_start_with_a_byte_order_mark(self):
         answer = self.write("answer.txt", "\ufeffRefunds are issued to the original payment method.\n")
         result = run("--reference", POLICY, "--answer-file", answer)
@@ -66,7 +85,8 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
 
     def test_wrong_options_print_the_usage_and_exit_with_2(self):
-        for args in ([], ["--answer", "x"], ["--case", "examples/mixed.json", "--answer", "x"]):
+        for args in ([], ["--answer", "x"], ["--case", "examples/mixed.json", "--answer", "x"],
+                     ["--case", "examples/mixed.json", "--question", "x"]):
             with self.subTest(args=args):
                 result = run(*args)
                 self.assertEqual(result.returncode, 2)

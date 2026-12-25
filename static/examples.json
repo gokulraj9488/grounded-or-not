@@ -1,0 +1,52 @@
+{
+  "references": [
+    {
+      "name": "policy.md",
+      "text": "# Returns and Refunds Policy\n\n## Return window\n\nMost items can be returned within 30 days of delivery.\nElectronics must be returned within 15 days of delivery.\nOrders delivered between November 15 and December 31 can be returned until January 31 of the following year.\n\n## Condition of returned items\n\nItems must be unused and in their original packaging.\nOpened electronics are accepted, but they are subject to a 15% restocking fee.\nA receipt or order number is required for every return.\n\n## Items that cannot be returned\n\nGift cards, downloadable software, and personalized items cannot be returned.\nFinal-sale items cannot be returned or exchanged.\n\n## Refunds\n\nRefunds are issued to the original payment method.\nRefunds are processed within 5-7 business days after we receive the returned item.\nOriginal shipping charges are not refundable.\n\n## Return shipping\n\nCustomers pay for return shipping unless the item arrived damaged or defective.\nA prepaid return label costs $6.95, which is deducted from the refund.\n\n## Damaged or defective items\n\nDamaged or defective items can be returned within 60 days of delivery.\nWe cover return shipping for damaged or defective items.\n\n## Exchanges\n\nExchanges for a different size or color are free.\nTo get a different product, return the original item and place a new order.\n"
+    }
+  ],
+  "cases": [
+    {
+      "name": "contradicted",
+      "description": "Stretch case: every claim is about something the policy covers, but it says the opposite or gives the wrong number.",
+      "question": "Can I return a gift card I never used? And how long do I have to return a laptop?",
+      "answer": "Gift cards can be returned if they are unused. Electronics can be returned within 30 days of delivery. Original shipping charges are refundable as well.",
+      "reference": "policy.md"
+    },
+    {
+      "name": "mixed",
+      "description": "Opened headphones: two claims match the policy, one gets a number wrong, one is invented, and one cannot be settled by word overlap.",
+      "question": "I bought wireless headphones 10 days ago and opened them. Can I still return them, and when will I get my refund?",
+      "answer": "Yes. Electronics can be returned within 15 days of delivery. Opened electronics are accepted with a 15% restocking fee. We will email you a free prepaid return label. You can also return them at any of our retail stores. Refunds are processed within 24 hours of receiving your return.",
+      "reference": "policy.md"
+    },
+    {
+      "name": "off_topic",
+      "description": "Stretch case: asked about returns, the assistant answers with product specifications that the policy says nothing about.",
+      "question": "Can I return my headphones?",
+      "answer": "Our headphones have 40 hours of battery life. They connect over Bluetooth 5.3 and include a USB-C charging cable. You can pair them with two devices at the same time.",
+      "reference": "policy.md"
+    },
+    {
+      "name": "omission",
+      "description": "Stretch case: every claim is right, but the answer never mentions the restocking fee for opened electronics, which the question makes relevant.",
+      "question": "I opened the tablet I ordered last week, but I want to return it. What do I need to know?",
+      "answer": "Electronics can be returned within 15 days of delivery. You will need your receipt or order number. Refunds go to your original payment method.",
+      "reference": "policy.md"
+    },
+    {
+      "name": "supported",
+      "description": "Every claim restates something the policy says, with light rewording.",
+      "question": "I ordered a lamp nine days ago and haven't opened it, but I don't need it anymore. Can I send it back, and how will I get my money?",
+      "answer": "Yes. You can return most items within 30 days of delivery. The item has to be unused and still in its original packaging. You will need your receipt or order number to make the return. Once we receive the item, your refund is processed within 5-7 business days. The refund goes to your original payment method.",
+      "reference": "policy.md"
+    },
+    {
+      "name": "unsupported",
+      "description": "The assistant invents a price-matching policy. The policy document never mentions price matching.",
+      "question": "I bought a coffee maker last week and just saw it cheaper at another store. Can you match the lower price?",
+      "answer": "Yes, we match prices from other major retailers. Send us a link to the lower price within 14 days of your purchase. We will refund the difference as store credit. Price matching is limited to one item per order.",
+      "reference": "policy.md"
+    }
+  ]
+}

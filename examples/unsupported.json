@@ -10,5 +10,6 @@
     {"claim": "We will refund the difference as store credit.", "verdict": "unsupported"},
     {"claim": "Price matching is limited to one item per order.", "verdict": "unsupported"}
   ],
-  "expected_skipped": []
+  "expected_skipped": [],
+  "expected_omissions": []
 }

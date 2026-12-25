@@ -14,5 +14,6 @@
     {"claim": "Refunds are processed within 24 hours of receiving your return.", "verdict": "contradicted",
      "note": "The policy says 5-7 business days."}
   ],
-  "expected_skipped": ["Yes."]
+  "expected_skipped": ["Yes."],
+  "expected_omissions": []
 }

@@ -57,8 +57,11 @@ class LocalServer(unittest.TestCase):
             with err:
                 return err.code, err.headers, err.read()
 
-    def check_text(self, reference, answer, headers=None):
-        status, _, body = self.request("/api/check", {"reference": reference, "answer": answer}, headers)
+    def check_text(self, reference, answer, headers=None, question=None):
+        fields = {"reference": reference, "answer": answer}
+        if question is not None:
+            fields["question"] = question
+        status, _, body = self.request("/api/check", fields, headers)
         return status, json.loads(body)
 
     def test_serves_the_page_with_a_strict_content_policy(self):
@@ -67,20 +70,70 @@ class LocalServer(unittest.TestCase):
         self.assertTrue(headers["Content-Type"].startswith("text/html"))
         self.assertIn(b"<title>Grounded or not</title>", body)
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
-        for path, content_type in (("/static/app.js", "text/javascript"), ("/static/style.css", "text/css")):
+        self.assertIn("img-src 'self'", headers["Content-Security-Policy"])  # the tab icon
+        for path, content_type in (("/app.js", "text/javascript"), ("/style.css", "text/css"),
+                                   ("/icon.svg", "image/svg+xml"), ("/examples.json", "application/json"),
+                                   ("/static/app.js", "text/javascript"), ("/static/style.css", "text/css"),
+                                   ("/static/icon.svg", "image/svg+xml")):
             with self.subTest(path=path):
                 status, headers, _ = self.request(path)
                 self.assertEqual((status, headers["Content-Type"].split(";")[0]), (200, content_type))
 
     def test_the_page_loads_nothing_from_other_hosts(self):
-        for path in ("/", "/static/app.js", "/static/style.css"):
+        for path in ("/", "/style.css", "/icon.svg"):
             with self.subTest(path=path):
-                self.assertIsNone(re.search(rb"https?://|//[a-z]", self.request(path)[2]))
+                body = self.request(path)[2]
+                if path == "/icon.svg":
+                    body = re.sub(rb"http://www\.w3\.org/2000/svg", b"", body)
+                self.assertIsNone(re.search(rb"https?://|//[a-z]", body))
+        # The live Pages build downloads only its pinned browser-Python runtime.
+        script = self.request("/app.js")[2]
+        urls = re.findall(rb"https?://[^\"'` ]+", script)
+        self.assertEqual(urls, [b"https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/"])
+        self.assertIn(b'const PYODIDE_VERSION = "314.0.8"', script)
+        # The icon names the SVG namespace, which is an identifier, not a download.
+        self.assertEqual(re.findall(rb"https?://[^\"' ]+", self.request("/static/icon.svg")[2]),
+                         [b"http://www.w3.org/2000/svg"])
+
+    def test_static_example_manifest_matches_the_local_api(self):
+        status, _, body = self.request("/examples.json")
+        self.assertEqual(status, 200)
+        manifest = json.loads(body)
+        self.assertEqual(manifest, ui.load_examples())
+
+    def test_the_page_states_the_same_limits_as_the_server(self):
+        page = self.request("/")[2].decode("utf-8")
+        script = self.request("/static/app.js")[2].decode("utf-8")
+        for field, limit in ui.LIMITS.items():
+            with self.subTest(field=field):
+                self.assertIn(f"{limit:,} characters", page)
+                self.assertRegex(script, rf"const LIMITS = \{{[^}}]*\b{field}: {limit}\b")
+
+    def test_the_page_has_the_question_field_the_file_chooser_and_the_icon(self):
+        page = self.request("/")[2].decode("utf-8")
+        script = self.request("/static/app.js")[2].decode("utf-8")
+        self.assertIn('<link rel="icon" href="icon.svg"', page)
+        self.assertIn('<textarea id="question"', page)
+        self.assertRegex(page, r'<input type="file" id="file"[^>]* accept="\.txt,\.md')
+        self.assertIn("question: question.value", script)  # sent with every check
 
     def test_check_returns_the_report_of_the_checker(self):
         status, data = self.check_text(POLICY, ANSWER)
         self.assertEqual(status, 200)
         self.assertEqual(data, check(POLICY, ANSWER).to_dict())
+
+    def test_the_question_is_optional_context(self):
+        question = "Can I return a gift card?"
+        answer = "Most items can be returned within 30 days of delivery."
+        status, data = self.check_text(POLICY, answer, question=question)
+        self.assertEqual(status, 200)
+        self.assertEqual(data, check(POLICY, answer, question).to_dict())
+        self.assertEqual(data["omissions"][0]["kind"], "not addressed")
+        self.assertEqual(len(data["claims"]), 1)  # the question is not checked
+        self.assertEqual(self.check_text(POLICY, answer, question="")[1], check(POLICY, answer).to_dict())
+        status, data = self.check_text(POLICY, answer, question="x" * (ui.LIMITS["question"] + 1))
+        self.assertEqual((status, data["field"]), (413, "question"))
+        self.assertIn(f"the limit is {ui.LIMITS['question']:,}", data["error"])
 
     def test_empty_input_gets_a_clear_message(self):
         cases = [
@@ -112,6 +165,7 @@ class LocalServer(unittest.TestCase):
             ("/api/check", b"[" * 100000, {}, 400),  # nested too deeply for the JSON parser
             ("/api/check", {"reference": POLICY}, {}, 400),
             ("/api/check", {"reference": 1, "answer": ANSWER}, {}, 400),
+            ("/api/check", {"reference": POLICY, "answer": ANSWER, "question": 5}, {}, 400),
             ("/api/check", {"reference": POLICY, "answer": ANSWER}, {"Content-Type": "text/plain"}, 415),
             ("/api/other", {"reference": POLICY, "answer": ANSWER}, {}, 404),
         ]
@@ -165,13 +219,20 @@ class LocalServer(unittest.TestCase):
                 self.assertEqual(status, 403)
         self.assertEqual(self.check_text(POLICY, ANSWER, {"Origin": f"http://localhost:{self.port}"})[0], 200)
 
-    def test_examples_menu_lists_the_bundled_cases(self):
+    def test_examples_menu_lists_the_bundled_references_and_cases(self):
         status, _, body = self.request("/api/examples")
-        examples = {e["name"]: e for e in json.loads(body)}
+        data = json.loads(body)
         self.assertEqual(status, 200)
-        self.assertTrue({"supported", "unsupported", "mixed"} <= examples.keys())
-        self.assertEqual(examples["mixed"]["answer"], ANSWER)
-        self.assertEqual(examples["mixed"]["reference"], POLICY)
+        self.assertEqual([r["name"] for r in data["references"]], ["policy.md"])
+        self.assertEqual(data["references"][0]["text"], POLICY)
+        cases = {c["name"]: c for c in data["cases"]}
+        self.assertTrue({"supported", "unsupported", "mixed", "omission"} <= cases.keys())
+        self.assertEqual(cases["mixed"]["answer"], ANSWER)
+        self.assertEqual(cases["mixed"]["reference"], "policy.md")  # the page looks the text up by name
+        for case in data["cases"]:
+            with self.subTest(case=case["name"]):
+                self.assertEqual(set(case), {"name", "description", "question", "answer", "reference"})
+                self.assertTrue(case["description"] and case["question"])
 
     def test_a_port_in_use_is_reported(self):
         with socket.socket() as taken, contextlib.redirect_stderr(io.StringIO()) as stderr:

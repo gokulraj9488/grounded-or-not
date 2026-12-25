@@ -5,12 +5,16 @@ For each claim in the answer, the checker finds the reference sentence that
 contains the largest share of the claim's key terms. Then it runs a few
 checks for what word overlap misses: numbers and dates, negation, who does or
 pays for something, scope ("all" against "most"), qualifiers ("annual members"
-against "standard members") and exceptions ("unless"). It is deterministic,
+against "standard members") and exceptions ("unless"). After the claims it
+lists possible omissions: reference sentences about the same things as the
+question or the answer that the answer does not state. It is deterministic,
 needs only the Python standard library, and compares words, not meaning:
 README.md explains what it can and cannot establish.
 
     python grounded.py --case examples/mixed.json
     python grounded.py --reference examples/policy.md --answer "Refunds take 24 hours."
+    python grounded.py --reference examples/policy.md --question "Can I return a gift card?" \
+        --answer "Most items can be returned within 30 days."
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 # ---------------------------------------------------------------------------
 # Verdicts and thresholds
@@ -57,9 +61,34 @@ PARTIES = {
     "you": CUSTOMER, "your": CUSTOMER, "yours": CUSTOMER, "yourself": CUSTOMER,
     "customer": CUSTOMER, "customers": CUSTOMER, "buyer": CUSTOMER, "buyers": CUSTOMER,
 }
-# The words that can name the side doing something ("we pay"). "Us" and "your"
-# cannot ("pay us", "your refund"), except after "by" ("is paid by us").
-ACTORS = {"we", "you", "customer", "customers", "buyer", "buyers"}
+# Nouns that name a side in other kinds of document: a gym's members, a
+# company's employees, a tenant and a landlord. Unlike the words above they
+# stay key terms, so that "members" still differs from "annual members".
+_SIDES = {
+    CUSTOMER: "member guest employee user client tenant student passenger subscriber shopper visitor "
+              "traveler traveller cardholder renter resident patient applicant participant",
+    BUSINESS: "company store shop seller retailer merchant landlord manager employer supervisor staff management",
+}
+ROLE_NOUNS = {form: side for side, nouns in _SIDES.items() for noun in nouns.split()
+              for form in (noun, noun[:-1] + "ies" if noun.endswith("y") else noun + "s")}
+ALL_PARTIES = {**ROLE_NOUNS, **PARTIES}
+# The words that can name the side doing something ("we pay", "members pay").
+# "Us" and "your" cannot ("pay us", "your refund"), except after "by" ("is
+# paid by us"). A noun in the singular is often a modifier ("the member
+# card", "store credit"), so it counts only after "by" ("by the landlord") or
+# right before a verb the checker knows ("the landlord repairs"), see _actor.
+ACTORS = {"we", "you", "customer", "customers", "buyer", "buyers"} | {n for n in ROLE_NOUNS if n.endswith("s")}
+_AFTER_BY = ACTORS | {"us"} | set(ROLE_NOUNS)
+# Words after a singular noun that show it is doing something: modal and
+# auxiliary verbs, and verbs policies use for who does or pays for what.
+# Verbs that are also common nouns after such a noun ("store returns", "guest
+# passes", "student grants", "company funds") are left out on purpose.
+_AUXILIARIES = set("must may can will shall should could would might is are was were has have had does do did".split())
+_ACTIONS = set("""pay cover provide reimburse bear handle arrange approve submit send give receive collect deliver
+    replace maintain keep hold own owe decide choose bring carry inspect notify inform agree accept reject require
+    reserve retain waive absorb repair process issue""".split())
+_ADVERBS = {"also", "always", "never", "usually", "normally", "typically", "generally", "only", "still", "then",
+            "now", "not"}
 
 # Scope: a claim about every case is not supported by a rule about some cases.
 UNIVERSAL = {"all", "every", "each", "any", "always", "everything", "anything", "everyone", "anyone",
@@ -92,6 +121,11 @@ STOPWORDS = set(
     ll re ve d s t m
     """.split()
 )
+
+# Word pairs that policies use in opposite senses. A claim that swaps one for
+# the other keeps every other word, so word overlap alone would support it.
+OPPOSITES = [("added", "deducted"), ("increase", "decrease"), ("include", "exclude"), ("accept", "reject"),
+             ("allowed", "prohibited"), ("required", "optional"), ("mandatory", "optional"), ("maximum", "minimum")]
 
 # Irregular past forms, so "is paid by us" matches "pay".
 IRREGULAR = {"paid": "pay", "bought": "buy", "sold": "sell", "spent": "spend", "kept": "keep",
@@ -228,6 +262,8 @@ _LEADING_CONDITIONS = {"if", "when", "whenever", "once"}
 _PART_RE = re.compile(r"[,;:]|\s+(?:but|unless|except|if|when|whenever|once|after|before|until|because"
                       r"|while|where|which|who|whom|whose|that)\s+")
 _EXCEPTION_RE = re.compile(r"\b(?:unless|except|excluding|apart from)\b[^,;:.!?]*", re.IGNORECASE)
+# A word with a possessive apostrophe: "the landlord's agent", "employees' costs".
+_POSSESSIVE_RE = re.compile(r"\b([^\W\d_]+)'(?:s\b|(?![^\W\d_]))")
 
 
 def stem(word: str) -> str:
@@ -253,6 +289,11 @@ def stem(word: str) -> str:
     if len(word) > 3 and word[-1] in "ey":
         word = word[:-1]  # delivery, delivered -> deliver
     return word
+
+
+_OPPOSITE_STEMS = {frozenset(stem(word) for word in pair) for pair in OPPOSITES}
+_ACTION_STEMS = {stem(verb) for verb in _ACTIONS}  # so that "pays", "pay" and "paid" all count
+_SIGN_OF = {name: sign for sign, name in CURRENCY_SIGNS.items()}  # "dollars" -> "$"
 
 
 def _number_word(match: re.Match) -> str:
@@ -403,7 +444,12 @@ def _compare(said: Quantity, stated: Quantity) -> Optional[str]:
     if said.kind != stated.kind:
         return "units" if {said.kind, stated.kind} == {"time", "months"} else None
     values = stated.values
-    if stated.period:  # a date inside the period, or a period inside it
+    if stated.period and said.period:  # two periods: the same, a month inside it, a narrower one, or another
+        inside = all(_within(v, *values) for v in said.values)
+        if said.values == values or (inside and said.text in MONTH_NAMES):  # "in July" / "June 1 to August 31"
+            return "same"
+        return "range" if inside else "different"  # "November 15 to December 30" / "... to December 31"
+    if stated.period:  # a date inside the period
         return "same" if all(_within(v, *values) for v in said.values) else "different"
     if said.period:  # "in December" against "December 25"
         return "wider" if _within(values[0], *said.values) else "different"
@@ -419,6 +465,24 @@ def _compare(said: Quantity, stated: Quantity) -> Optional[str]:
 def _spoken(quantity: Quantity) -> str:
     """A number with its limit word, for messages: "less than 10 dollars"."""
     return f"{quantity.relation} {quantity.text}" if quantity.relation else quantity.text
+
+
+def _as_written(quantity: Quantity, sentence: str) -> str:
+    """The quantity as the sentence writes it, for messages that quote the
+    sentence: "15%" rather than the normalised "15 percent", "$6.95" rather
+    than "6.95 dollars", "three" rather than "3". The normalised text when the
+    spelling is not found."""
+    number, _, unit = quantity.text.partition(" ")
+    forms = [quantity.text]
+    if unit == "percent":
+        forms = [f"{number}%", f"{number} %", quantity.text]
+    elif unit in _SIGN_OF:
+        forms = [f"{_SIGN_OF[unit]}{number}", f"{_SIGN_OF[unit]} {number}", quantity.text]
+    elif quantity.kind is None:
+        forms = [number] + [word for word, value in NUMBER_WORDS.items() if value == number]
+    lowered = sentence.lower()
+    return next((form for form in forms if re.search(rf"(?<![\w.]){re.escape(form)}(?![\w.])", lowered)),
+                quantity.text)
 
 
 def _consistent(said: Quantity, stated: Quantity) -> bool:
@@ -468,8 +532,9 @@ def _compare_numbers(claim: List[Quantity], evidence: List[Quantity]) -> List[Tu
             implied = (len(said.values) == 1 and said.values[0] == stated.values[1]
                        and _direction(said.relation) == "at most" and said.qualifier == stated.qualifier)
             if not implied:  # "within 7 days" follows from "within 5-7 days", "within 5 days" does not
+                what = "period" if stated.kind == "date" else "range"
                 findings.append(("doubt", f'the answer says "{said.text}", '
-                                          f'the reference gives a range, "{stated.text}"'))
+                                          f'the reference gives a {what}, "{stated.text}"'))
         elif first("wider"):
             findings.append(("doubt", f'the answer says "{said.text}", the reference says "{first("wider").text}"'))
         elif first("units"):
@@ -530,6 +595,7 @@ class Analysis:
     conditional: bool              # contains "if", "when", "unless", ...
     sentence: str = ""             # for a clause of a reference sentence: the whole sentence
     context: Set[str] = field(default_factory=set)  # for a claim split from a sentence: the sentence's terms
+    clauses: List[str] = field(default_factory=list)  # for a reference sentence: its clauses, when more than one
 
 
 def _negation(normalized: str) -> Tuple[bool, Set[str]]:
@@ -590,15 +656,34 @@ def _exception(text: str) -> Optional[Tuple[str, Set[str]]]:
     return (match.group(0).strip(), only) if only else None
 
 
-def _actor(words: List[str]) -> Optional[Tuple[str, str]]:
+def _acts(words: List[str], i: int) -> bool:
+    """Whether the word after position i shows that words[i] does something:
+    "the company pays", "the landlord must repair", "staff also approve"."""
+    following = words[i + 1:i + 3]
+    if following and following[0] in _ADVERBS:
+        following = following[1:]
+    if not following:
+        return False
+    word = following[0]
+    return word in _AUXILIARIES or stem(IRREGULAR.get(word, word)) in _ACTION_STEMS
+
+
+def _actor(words: List[str], possessive: FrozenSet[str] = frozenset()) -> Optional[Tuple[str, str]]:
     """The side doing something in a part: "by us" in "is paid by us", or else
-    the first of we / you / customers."""
+    the first of we / you / customers / a plural noun ("members pay"), or a
+    singular noun right before a verb ("the landlord repairs"). A possessive
+    names no actor: in "employees' costs" and "the landlord's agent" the
+    employees and the landlord do nothing."""
     for i, word in enumerate(words[:-1]):
         if word == "by":
-            after = [w for w in words[i + 1:i + 3] if w not in ("the", "a", "an")]
-            if after and (after[0] in ACTORS or after[0] == "us"):  # not "by your bank"
-                return PARTIES[after[0]], after[0]
-    return next(((PARTIES[w], w) for w in words if w in ACTORS), None)
+            after = [w for w in words[i + 1:i + 4] if w not in ("the", "a", "an")][:2]
+            named = next((w for w in after if w in _AFTER_BY and w not in possessive), None)  # not "by your bank"
+            if named:
+                return ALL_PARTIES[named], named
+    for i, word in enumerate(words):
+        if word not in possessive and (word in ACTORS or (word in ROLE_NOUNS and _acts(words, i))):
+            return ALL_PARTIES[word], word
+    return None
 
 
 def _clean(normalized: str) -> str:
@@ -617,9 +702,10 @@ def analyse(text: str) -> Analysis:
         part_words = _TOKEN_RE.findall(_clean(piece))
         parties: Dict[str, str] = {}
         for word in part_words:
-            if word in PARTIES:
-                parties.setdefault(PARTIES[word], word)
-        parts.append(Part(_key_terms(part_words), parties, _actor(part_words), _quantities(piece)))
+            if word in ALL_PARTIES:
+                parties.setdefault(ALL_PARTIES[word], word)
+        actor = _actor(part_words, frozenset(_POSSESSIVE_RE.findall(piece)))
+        parts.append(Part(_key_terms(part_words), parties, actor, _quantities(piece)))
     universal, order = [], {}
     for i, token in enumerate(tokens):
         before, after = tokens[max(0, i - 3):i], tokens[i + 1:i + 2]
@@ -743,6 +829,7 @@ def _evidence_units(whole: Analysis) -> List[Analysis]:
     # to say what it is about, so it is not compared on its own.
     own = [c for c in clauses if c.split()[0].lower() not in ("they", "it", "this", "these", "those")]
     units = [whole] + [analyse(t) for t in (own if len(clauses) > 1 else [])]
+    whole.clauses = clauses if len(clauses) > 1 else []
     for unit in units:
         unit.sentence = sentence  # evidence is always quoted as the whole sentence
     return units
@@ -782,7 +869,8 @@ def _check_negation(claim: Analysis, evidence: Analysis) -> List[Finding]:
 def _check_who(claim: Analysis, evidence: Analysis, weight: Callable[[str], float]) -> List[Finding]:
     """A part of the claim says what a part of the evidence says, but another
     side does it: "we pay for return shipping" against "customers pay for
-    return shipping"."""
+    return shipping". The claim part's numbers must appear somewhere in the
+    sentence, so that parts about different things are not compared."""
     for part in claim.parts:
         total = sum(weight(t) for t in part.terms)
         if not part.parties or not total:
@@ -792,7 +880,7 @@ def _check_who(claim: Analysis, evidence: Analysis, weight: Callable[[str], floa
             return sum(weight(t) for t in part.terms if t in other.terms) / total
 
         other = max(evidence.parts, key=share)
-        numbers_agree = all(any(_compare(q, s) == "same" for s in other.quantities) for q in part.quantities)
+        numbers_agree = all(any(_compare(q, s) == "same" for s in evidence.quantities) for q in part.quantities)
         if share(other) < SUPPORT_THRESHOLD or not numbers_agree or not other.parties:
             continue
         if part.actor and other.actor:
@@ -814,13 +902,16 @@ def _check_who(claim: Analysis, evidence: Analysis, weight: Callable[[str], floa
 
 
 def _opposite(a: str, b: str) -> bool:
-    """"unopened" and "opened", "nonrefundable" and "refundable"."""
-    return any(x == prefix + y for x, y in ((a, b), (b, a)) for prefix in ("un", "non"))
+    """"unopened" and "opened", "nonrefundable" and "refundable", or a pair
+    from OPPOSITES such as "added" and "deducted"."""
+    return frozenset((a, b)) in _OPPOSITE_STEMS or \
+        any(x == prefix + y for x, y in ((a, b), (b, a)) for prefix in ("un", "non"))
 
 
 def _check_opposites(claim: Analysis, evidence: Analysis) -> List[Finding]:
-    """A word in the claim is the opposite of one in the evidence by its prefix:
-    "unopened electronics" against "opened electronics"."""
+    """A word in the claim is the opposite of one in the evidence, by its prefix
+    ("unopened electronics" against "opened electronics") or by the list
+    OPPOSITES ("added to the refund" against "deducted from the refund")."""
     for term, word in claim.terms.items():
         if term in evidence.terms:
             continue
@@ -914,15 +1005,72 @@ def _roles(analysis: Analysis) -> Dict[str, Tuple[str, str]]:
     return roles
 
 
+def _ends(analysis: Analysis, keep: Optional[Set[str]] = None) -> Dict[FrozenSet[str], Tuple[str, str]]:
+    """For each clause with three or more key terms, its first and last key
+    terms, keyed by the terms between them: "alice sold the car to bob" ->
+    {{"sell", "car"}: ("alice", "bob")}. After "by" the two are reversed, so
+    that "repairs are paid for by the tenant" reads like "the tenant pays for
+    repairs". With `keep`, only those terms count, so that "... to the
+    landlord before moving in" reads as "... to the landlord" when the claim
+    says nothing about moving in."""
+    ends: Dict[FrozenSet[str], Tuple[str, str]] = {}
+    clause: List[Tuple[int, str]] = []  # (position, term)
+    for i, term in enumerate(analysis.sequence + [","]):
+        if term == ",":
+            if len(clause) >= 3:
+                (first_at, first), (last_at, last) = clause[0], clause[-1]
+                passive = "by" in analysis.words[first_at:last_at]
+                ends.setdefault(frozenset(t for _, t in clause[1:-1]), (last, first) if passive else (first, last))
+            clause = []
+        elif term and (keep is None or term in keep):
+            clause.append((i, term))
+    return ends
+
+
 def _check_swap(claim: Analysis, evidence: Analysis) -> List[Finding]:
     """"Bob owes Alice" against "Alice owes Bob": the words on either side of
-    a shared word trade places."""
+    a shared word trade places. Or the two ends of a clause do, around the
+    same words in between: "Bob sold the car to Alice" against "Alice sold the
+    car to Bob"."""
+    words = claim.terms
     stated = _roles(evidence)
     for term, (doer, receiver) in _roles(claim).items():
         if doer != receiver and stated.get(term) == (receiver, doer):
-            words = claim.terms
             return [("doubt", f'word order differs: the answer says "{words[doer]} {words[term]} {words[receiver]}", '
                               f'the reference says it the other way round')]
+    stated_ends = _ends(evidence, keep=set(words))
+    for between, (first, last) in _ends(claim).items():
+        if first != last and stated_ends.get(between) == (last, first):
+            return [("doubt", f'word order differs: the answer says "{words[first]} ... {words[last]}", '
+                              f'the reference says it the other way round')]
+    return []
+
+
+# A phrase that limits a rule to some people, cases or times. After "for" only
+# a bare noun phrase counts: "for students" and "for damaged items" limit,
+# "for a full refund", "for all returns", "for up to 7 days" and "for free"
+# do not.
+_RESTRICTION_RE = re.compile(r"\b(only|if|when|whenever|provided|as long as|during|for)\s+(.+?)"
+                             r"(?=[,;:.!?]|\s+(?:unless|except|but|and|which|that|who|so|because|if|when)\b|$)",
+                             re.IGNORECASE)
+_NOT_A_RESTRICTION = {"a", "an", "the", "this", "that", "these", "those", "its", "their", "our", "your", "his",
+                      "her", "my", "another", "each", "every", "all", "any", "most", "some", "free", "example",
+                      "instance", "up", "at", "about", "around", "approximately", "roughly", "over", "under",
+                      "more", "less", "no", "not", "now", "life", "ever", "good"}
+
+
+def _check_restriction(claim: Analysis, evidence: Analysis) -> List[Finding]:
+    """The claim restates the sentence without a phrase that limits it: "The
+    product is free" against "The product is free for students"."""
+    if not claim.terms.keys() <= evidence.terms.keys():
+        return []
+    for match in _RESTRICTION_RE.finditer(evidence.text):
+        words = _TOKEN_RE.findall(_normalize(match.group(2)))
+        if match.group(1).lower() == "for" and (not words or words[0][0].isdigit() or words[0] in _NOT_A_RESTRICTION):
+            continue
+        terms = _key_terms(_TOKEN_RE.findall(_clean(_normalize(match.group(2)))))
+        if terms and not terms.keys() & claim.terms.keys():
+            return [("doubt", f'the reference limits this ("{match.group(0).strip()}"), the answer does not')]
     return []
 
 
@@ -950,11 +1098,26 @@ class ClaimResult:
     coverage: float          # weighted share of the claim's key terms in that sentence
 
 
+# Kinds of possible omission, see _omissions.
+NOT_ADDRESSED = "not addressed"      # a sentence about the same things that the answer does not use
+PARTLY_USED = "partly used"          # the answer uses one clause of the sentence and leaves out another
+NUMBER_LEFT_OUT = "number left out"  # the answer uses the sentence but not a number or date it states
+
+
+@dataclass
+class Omission:
+    sentence: str  # the reference sentence, as written
+    kind: str      # NOT_ADDRESSED, PARTLY_USED or NUMBER_LEFT_OUT
+    reason: str
+
+
 @dataclass
 class Report:
     verdict: str  # "grounded", "partially grounded", "not grounded" or "nothing to check"
     claims: List[ClaimResult]
     skipped: List[str] = field(default_factory=list)  # nothing to check, e.g. "Yes."
+    omissions: List[Omission] = field(default_factory=list)  # possible omissions, in reference order
+    question: str = ""  # the question given as context, so that the text report can say when there was none
 
     def count(self, verdict: str) -> int:
         return sum(c.verdict == verdict for c in self.claims)
@@ -962,11 +1125,13 @@ class Report:
     def to_dict(self) -> dict:
         counts = {v: self.count(v) for v in VERDICTS}
         return {"verdict": self.verdict, "counts": counts,
-                "claims": [asdict(c) for c in self.claims], "skipped": self.skipped}
+                "claims": [asdict(c) for c in self.claims], "skipped": self.skipped,
+                "omissions": [asdict(o) for o in self.omissions]}
 
 
 def _judge(text: str, claim: Analysis, units: List[Analysis], weight: Callable[[str], float],
-           vocabulary: Set[str]) -> ClaimResult:
+           vocabulary: Set[str]) -> Tuple[ClaimResult, Analysis]:
+    """The verdict for one claim, and the reference unit it was compared with."""
     total = sum(weight(t) for t in claim.terms)
 
     def coverage(unit: Analysis) -> float:
@@ -1000,8 +1165,8 @@ def _judge(text: str, claim: Analysis, units: List[Analysis], weight: Callable[[
     missing = [word for term, word in claim.terms.items() if term not in best.terms]
     partial = f"partial match: {score:.0%} of key terms found (not found: {_quote(missing)})"
 
-    def result(verdict: str, reason: str, evidence: Optional[str] = best.sentence) -> ClaimResult:
-        return ClaimResult(text, verdict, reason, evidence, round(score, 2))
+    def result(verdict: str, reason: str, evidence: Optional[str] = best.sentence) -> Tuple[ClaimResult, Analysis]:
+        return ClaimResult(text, verdict, reason, evidence, round(score, 2)), best
 
     if score < RELATED_THRESHOLD:
         unknown = [word for term, word in claim.terms.items() if term not in vocabulary]
@@ -1020,7 +1185,7 @@ def _judge(text: str, claim: Analysis, units: List[Analysis], weight: Callable[[
     findings = [f for f in found if f[0] in ("flip", "doubt")]
     findings += (_check_negation(claim, best) + _check_who(claim, best, weight) + _check_opposites(claim, best)
                  + _check_order(claim, best) + _check_scope(claim, best) + _check_qualifier(claim, best)
-                 + _check_swap(claim, best) + _check_exception(claim, best))
+                 + _check_swap(claim, best) + _check_exception(claim, best) + _check_restriction(claim, best))
     flips = [reason for kind, reason in findings if kind == "flip"]
     doubts = [reason for kind, reason in findings if kind == "doubt"]
     absent = [reason for kind, reason in found if kind == "missing"]
@@ -1047,8 +1212,80 @@ def _overall(results: List[ClaimResult]) -> str:
     return "partially grounded" if supported else "not grounded"
 
 
-def check(reference: str, answer: str) -> Report:
-    """Judge every claim in `answer` against `reference`.
+def _omissions(sentences: List[Analysis], judged: List[Tuple[ClaimResult, Analysis]], said: Analysis,
+               asked: Optional[Analysis], weight: Callable[[str], float], doc_freq: Counter) -> List[Omission]:
+    """Reference sentences that the answer may have left out, in three kinds.
+
+    A sentence the answer draws on is PARTLY_USED when the claim matched one of
+    its clauses and the answer states under 40% of the key terms of another
+    clause ("Opened electronics are accepted" against "..., but they are
+    subject to a 15% restocking fee"), or NUMBER_LEFT_OUT when the answer
+    gives no number or date of the kind the sentence states ("Refunds are
+    processed after we receive the item" against "... within 5-7 business
+    days ..."). Contradicted and unsupported claims are left to their verdicts.
+
+    A sentence the answer does not use is NOT_ADDRESSED when it shares rare
+    key terms with the question or the answer, so that it is about the same
+    things (two of them, or one that carries half of the sentence's weight,
+    as in "Alcohol is never reimbursed"), and the answer states under 75% of
+    its key terms. A term is rare when it appears in few reference sentences:
+    at most 3 of 17, or 5 of 100. Relevance is judged by shared words only, so a sentence
+    on the same subject with different words is not found, and a person has
+    to decide whether a listed sentence matters.
+    """
+    rare_limit = max(1, round(math.log(len(sentences) + 1)))
+    stated = set(said.terms)
+    topic = stated | (set(asked.terms) if asked else set())
+    by_text = {s.text: s for s in sentences}
+    used = {unit.sentence for result, unit in judged if result.evidence}
+    found: Dict[str, Omission] = {}
+
+    def share(terms: Dict[str, str]) -> float:  # the weighted share of these terms that the answer states
+        total = sum(weight(t) for t in terms)
+        return sum(weight(t) for t in terms if t in stated) / total if total else 1.0
+
+    for result, unit in judged:
+        whole = by_text.get(unit.sentence)
+        strong = result.verdict == SUPPORTED or (result.verdict == UNCERTAIN and result.coverage >= SUPPORT_THRESHOLD)
+        if whole is None or whole.text in found or not strong:
+            continue
+        if unit.text != whole.text:  # the claim matched one clause: the others may say more
+            rest = [(clause, analyse(clause).terms) for clause in whole.clauses if clause != unit.text]
+            left_out = [clause for clause, terms in rest if len(terms) >= 2 and share(terms) < RELATED_THRESHOLD]
+            if left_out:
+                found[whole.text] = Omission(whole.text, PARTLY_USED, 'the answer uses only part of this sentence '
+                                             f'and leaves out "{left_out[0]}"')
+                continue
+        if whole.exception and share(analyse(whole.exception[0]).terms) < RELATED_THRESHOLD:
+            found[whole.text] = Omission(whole.text, PARTLY_USED, 'the answer uses this sentence but leaves out '
+                                         f'its exception, "{whole.exception[0]}"')
+            continue
+        missing = [q for q in whole.quantities if q.kind and not any(_compare(a, q) for a in said.quantities)]
+        if missing:
+            what = "date" if missing[0].kind == "date" else "number"
+            found[whole.text] = Omission(whole.text, NUMBER_LEFT_OUT, f'the answer uses this sentence but leaves '
+                                         f'out the {what} "{_as_written(missing[0], whole.text)}"')
+
+    for sentence in sentences:
+        if not sentence.terms or sentence.text in used or sentence.text in found:
+            continue  # "Yes.": nothing the answer could leave out
+        rare = [t for t in sentence.terms if t in topic and doc_freq[t] <= rare_limit]
+        rare_share = sum(weight(t) for t in rare) / sum(weight(t) for t in sentence.terms)
+        if (len(rare) < 2 and rare_share < 0.5) or share(sentence.terms) >= SUPPORT_THRESHOLD:
+            continue  # not clearly about the same things, or the answer states most of it
+        shared = {"answer": [sentence.terms[t] for t in rare if t in stated],
+                  "question": [sentence.terms[t] for t in rare if t not in stated]}
+        where = " and ".join(f"{_quote(words)} with the {source}" for source, words in shared.items() if words)
+        found[sentence.text] = Omission(sentence.text, NOT_ADDRESSED,
+                                        f"shares {where}; the answer states {share(sentence.terms):.0%} of its key terms")
+    # In reference order, and once for a sentence the reference repeats.
+    return [found[text] for text in dict.fromkeys(s.text for s in sentences) if text in found]
+
+
+def check(reference: str, answer: str, question: str = "") -> Report:
+    """Judge every claim in `answer` against `reference`, then list possible
+    omissions. `question` is context for the omissions only: it says what the
+    answer should be about, and nothing in it is checked.
 
     Raises ValueError if the reference contains no sentences (it is empty, or
     only headings).
@@ -1071,7 +1308,7 @@ def check(reference: str, answer: str) -> Report:
     for i, unit in enumerate(units):
         for term in unit.terms:
             index.setdefault(term, []).append(i)
-    results: List[ClaimResult] = []
+    judged: List[Tuple[ClaimResult, Analysis]] = []
     skipped: List[str] = []
     for text, sentence in _claims(answer):
         tag = _TAG_QUESTION_RE.search(text)
@@ -1083,8 +1320,11 @@ def check(reference: str, answer: str) -> Report:
             continue
         shared = sorted({i for term in claim.terms for i in index.get(term, ())})
         candidates = [units[i] for i in shared] or units[:1]
-        results.append(_judge(text, claim, candidates, weight, set(doc_freq)))
-    return Report(_overall(results), results, skipped)
+        judged.append(_judge(text, claim, candidates, weight, set(doc_freq)))
+    results = [result for result, _ in judged]
+    omissions = _omissions(sentences, judged, analyse(answer), analyse(question) if question.strip() else None,
+                           weight, doc_freq)
+    return Report(_overall(results), results, skipped, omissions, question.strip())
 
 
 # ---------------------------------------------------------------------------
@@ -1106,6 +1346,14 @@ def format_report(report: Report) -> str:
         lines.append(f"   why: {r.reason}")
     if report.skipped:
         lines += ["", "Not checked (nothing factual to check): " + _quote(report.skipped)]
+    if report.omissions:
+        lines += ["", "Possible omissions (reference sentences the answer may have left out):"]
+        for o in report.omissions:
+            lines += [f'- [{o.kind.upper()}] "{o.sentence}"', f"  why: {o.reason}"]
+    elif report.claims:
+        lines += ["", "Possible omissions: none found."]
+    if report.claims and not report.question:
+        lines.append("No question was given, so relevance was judged from the answer alone.")
     return "\n".join(lines)
 
 
@@ -1151,10 +1399,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     answer_group.add_argument("--answer", metavar="TEXT", help="the AI answer to check")
     answer_group.add_argument("--answer-file", type=Path, metavar="FILE",
                               help="a file containing the AI answer")
+    parser.add_argument("--question", metavar="TEXT", default="",
+                        help="the question the answer replies to: context for possible omissions, not checked")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
     args = parser.parse_args(argv)
     has_answer = args.answer is not None or args.answer_file is not None
-    if args.case and (args.reference or has_answer):
+    if args.case and (args.reference or has_answer or args.question):
         parser.error("use either --case, or --reference with --answer/--answer-file")
     if not args.case and not (args.reference and has_answer):
         parser.error("give --case FILE, or --reference FILE with --answer TEXT or --answer-file FILE")
@@ -1163,16 +1413,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if args.case:
             case, reference = _load_case(args.case)
-            answer = case["answer"]
-            header = [f"Case: {args.case.stem}", f"Question: {case.get('question', '-')}",
-                      f"Answer: {answer}", ""]
+            answer, question = case["answer"], str(case.get("question") or "")
+            header = [f"Case: {args.case.stem}", f"Question: {question or '-'}", f"Answer: {answer}", ""]
         else:
             reference = _read_text(args.reference, "reference file")
+            question = args.question
             if args.answer is not None:
                 answer = args.answer
             else:
                 answer = _read_text(args.answer_file, "answer file")
-        report = check(reference, answer)
+        report = check(reference, answer, question)
     except (InputError, ValueError) as exc:  # ValueError: the reference has no sentences
         print(f"error: {exc}", file=sys.stderr)
         return 2

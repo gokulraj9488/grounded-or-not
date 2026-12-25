@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""A local web page for the checker: paste a reference and an answer, see the
-verdict, evidence and reason for every claim.
+"""A local web page for the checker: paste or load a reference, paste an
+answer and optionally the question it replies to, and see the verdict,
+evidence and reason for every claim, then the possible omissions.
 
     python ui.py              then open http://127.0.0.1:8000
     python ui.py --port 8080
 
 It uses only the Python standard library. The server listens on 127.0.0.1, so
-only this computer can reach it. Pasted text is checked by grounded.check in
-this process; it is not stored, logged or sent anywhere else.
+only this computer can reach it. The page reads a chosen reference file in the
+browser and sends its text to this server only; nothing is stored, logged or
+sent anywhere else.
 """
 
 from __future__ import annotations
@@ -19,29 +21,34 @@ import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from grounded import check
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 EXAMPLES = ROOT / "examples"
-MAX_BODY = 1_000_000  # bytes per request, enough for both fields at their limits
+MAX_BODY = 1_000_000  # bytes per request: more than ordinary text at every field's limit needs
 # Characters per field. A check takes time in proportion to the reference
 # length times the number of claims; at these sizes it takes a few seconds.
-LIMITS = {"reference": 200_000, "answer": 20_000}
+LIMITS = {"reference": 200_000, "answer": 20_000, "question": 2_000}
 
-# The only files the server sends: the page and its script and style sheet.
+# The local page assets, plus a static manifest for GitHub Pages and similar hosts.
 PAGES = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
     "/static/style.css": ("style.css", "text/css; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/examples.json": ("examples.json", "application/json; charset=utf-8"),
 }
 
 HEADERS = {
-    # The page may run only its own script and style sheet, and may talk only to
-    # this server: no fonts, scripts or requests from anywhere else.
-    "Content-Security-Policy": ("default-src 'none'; script-src 'self'; style-src 'self'; "
+    # The page may run only its own script and style sheet, show only its own
+    # icon, and talk only to this server: nothing from anywhere else.
+    "Content-Security-Policy": ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
                                 "connect-src 'self'; base-uri 'none'; form-action 'none'; "
                                 "frame-ancestors 'none'"),
     "X-Content-Type-Options": "nosniff",
@@ -50,30 +57,34 @@ HEADERS = {
 }
 
 
-def load_examples() -> List[dict]:
-    """The bundled example cases with their reference text, for the page's example menu."""
+def load_examples() -> dict:
+    """The bundled reference documents and example cases, for the page's menus."""
+    references: Dict[str, str] = {}
     cases = []
     for path in sorted(EXAMPLES.glob("*.json")):
         case = json.loads(path.read_text(encoding="utf-8-sig"))
+        name = Path(case["reference"]).name
+        references.setdefault(name, (path.parent / case["reference"]).read_text(encoding="utf-8-sig"))
         cases.append({
             "name": path.stem,
+            "description": case.get("description", ""),
             "question": case.get("question", ""),
-            "reference": (path.parent / case["reference"]).read_text(encoding="utf-8-sig"),
             "answer": case["answer"],
+            "reference": name,
         })
-    return cases
+    return {"references": [{"name": name, "text": text} for name, text in references.items()], "cases": cases}
 
 
-def problem_with(reference: str, answer: str) -> Optional[Tuple[HTTPStatus, dict]]:
-    """An empty or oversized field, as (status, error) for the page; None if both are fine."""
-    for field, text in (("reference", reference), ("answer", answer)):
-        if not text.strip():
+def problem_with(reference: str, answer: str, question: str) -> Optional[Tuple[HTTPStatus, dict]]:
+    """An empty or oversized field, as (status, error) for the page; None if all are fine."""
+    for field, text in (("reference", reference), ("answer", answer), ("question", question)):
+        if not text.strip() and field != "question":
             what = "the reference text to check against" if field == "reference" else "the answer to check"
             return HTTPStatus.BAD_REQUEST, {"error": f"Paste {what}.", "field": field}
         if len(text) > LIMITS[field]:
             return HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {
-                "error": f"The {field} is too long: {len(text):,} characters, and the limit is {LIMITS[field]:,}. "
-                         "The command line has no limit.",
+                "error": f"The {field} is too long: {len(text):,} characters, and the limit is {LIMITS[field]:,}."
+                         + (" The command line has no limit." if field != "question" else ""),
                 "field": field}
     return None
 
@@ -121,14 +132,15 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):  # RecursionError: nested too deeply
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "The request is not valid JSON."})
         if not (isinstance(data, dict) and isinstance(data.get("reference"), str)
-                and isinstance(data.get("answer"), str)):
-            return self._send_json(HTTPStatus.BAD_REQUEST,
-                                   {"error": 'Send a JSON object with text fields "reference" and "answer".'})
-        problem = problem_with(data["reference"], data["answer"])
+                and isinstance(data.get("answer"), str) and isinstance(data.get("question", ""), str)):
+            return self._send_json(HTTPStatus.BAD_REQUEST, {
+                "error": 'Send a JSON object with text fields "reference" and "answer", and optionally "question".'})
+        question = data.get("question", "")
+        problem = problem_with(data["reference"], data["answer"], question)
         if problem:
             return self._send_json(*problem)
         try:
-            report = check(data["reference"], data["answer"])
+            report = check(data["reference"], data["answer"], question)
         except ValueError as exc:  # the reference has no sentences, for example only headings
             message = str(exc)
             return self._send_json(HTTPStatus.BAD_REQUEST,

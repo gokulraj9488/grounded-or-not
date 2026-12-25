@@ -25,6 +25,15 @@ GYM = ("Annual members can reserve the quiet room up to 2 weeks in advance. "
        "You pay for any damage you cause to desks or equipment.")
 REFUND_RULE = "Refunds are processed within 5-7 business days after we receive the returned item."
 LABEL = "A prepaid return label costs $6.95, which is deducted from the refund."
+# Documents whose sides are not "we" and "you" but members, tenants, employees, ...
+BUILDING = ("The building manager repairs the elevator and the main door. Members may bring one guest per visit. "
+            "Guest passes are sold at the front desk for $10.")
+LEASE = ("The tenant pays the deposit to the landlord before moving in. "
+         "The landlord returns the deposit within 14 days after the lease ends.")
+TRAVEL = ("Employees book flights through the travel portal. Managers approve trips that cost more than $1,500 "
+          "before they are booked. The company card must be used for all hotel bookings.")
+EXPENSES = ("The company pays for employee travel costs. "
+            "Employees must submit receipts to the manager within 30 days.")
 
 
 class CheckerTest(unittest.TestCase):
@@ -55,6 +64,57 @@ class WhoDoesOrPays(CheckerTest):
             ("We pay for any damage you cause to desks or equipment.", CONTRADICTED),
             ("You pay for any damage you cause to equipment.", SUPPORTED),
         ])
+
+    def test_a_side_named_by_a_role_noun_is_compared_too(self):
+        # Members, employees, tenants, landlords and managers name the sides of
+        # other kinds of document. A version that knew only "we", "you" and
+        # "customers" called every contradicted claim below supported.
+        result = check(BUILDING, "You repair the elevator.").claims[0]
+        self.assertEqual((result.verdict, result.reason),
+                         (CONTRADICTED, 'who differs: the answer says "you", the reference says "manager"'))
+        self.assertVerdicts(BUILDING, [
+            ("We may bring one guest per visit.", CONTRADICTED),
+            ("You may bring one guest per visit.", SUPPORTED),
+            ("We repair the elevator.", SUPPORTED),
+            # "Guest" names no side here: it says what kind of pass.
+            ("We sell guest passes at the front desk for $10.", SUPPORTED),
+        ])
+        self.assertVerdicts(LEASE, [
+            ("You return the deposit within 14 days after the lease ends.", CONTRADICTED),
+            ("You pay the deposit to the landlord before moving in.", SUPPORTED),
+        ])
+        self.assertVerdicts(TRAVEL, [
+            ("We book flights through the travel portal.", CONTRADICTED),
+            ("You approve trips over $1,500.", CONTRADICTED),
+            ("You book flights through the travel portal.", SUPPORTED),
+            ("You must use the company card for all hotel bookings.", SUPPORTED),
+        ])
+
+    def test_a_singular_noun_before_a_verb_names_the_side_doing_it(self):
+        # "The company pays" names the company as the payer, while "the member
+        # card" and "guest passes" name nobody. A version that read only plural
+        # nouns as actors called the reversed payer below supported.
+        result = check(EXPENSES, "Employees pay for travel costs.").claims[0]
+        self.assertEqual((result.verdict, result.reason),
+                         (CONTRADICTED, 'who differs: the answer says "employees", the reference says "company"'))
+        self.assertVerdicts(EXPENSES, [
+            ("Employee travel costs are paid by the company.", SUPPORTED),
+            ("The company pays employees' travel costs.", SUPPORTED),
+            ("Employees must submit receipts to the manager within 30 days.", SUPPORTED),
+            ("The manager must submit receipts to employees within 30 days.", UNCERTAIN),  # both sides named
+        ])
+        self.assertVerdicts(LEASE, [
+            ("The deposit is paid by the landlord.", CONTRADICTED),
+            ("The deposit is paid by us.", CONTRADICTED),
+            ("The deposit is paid by the tenant.", SUPPORTED),
+        ])
+        # A possessive names no actor, and a noun before another noun is a modifier.
+        self.assertVerdicts("The company pays employees' travel costs.",
+                            [("Employees' travel costs are paid by the company.", SUPPORTED)])
+        self.assertVerdicts("Guest passes are sold at the front desk.",
+                            [("We sell guest passes at the front desk.", SUPPORTED)])
+        self.assertVerdicts("Store credit is issued for returns without a receipt.",
+                            [("You get store credit for returns without a receipt.", SUPPORTED)])
 
     def test_two_differences_that_may_cancel_out_are_left_to_a_person(self):
         # "We don't pay" against "customers pay": who and negation both differ,
@@ -105,10 +165,42 @@ class Qualifiers(CheckerTest):
             ("Opened electronics are subject to a 15% restocking fee.", SUPPORTED),
         ])
 
-    def test_an_opposite_formed_with_un_or_non_contradicts(self):
+    def test_an_opposite_word_contradicts(self):
         result = check(POLICY, "Unopened electronics are subject to a 15% restocking fee.").claims[0]
         self.assertEqual((result.verdict, result.reason),
                          (CONTRADICTED, 'opposite words: the answer says "unopened", the reference says "opened"'))
+        # Pairs from the OPPOSITES list. "Added" used to be just an unknown word,
+        # and the claim passed on the 77% of its key terms that the sentence has.
+        result = check(POLICY, "A prepaid return label costs $6.95, which is added to the refund.").claims[0]
+        self.assertEqual((result.verdict, result.reason),
+                         (CONTRADICTED, 'opposite words: the answer says "added", the reference says "deducted"'))
+        self.assertVerdicts(POLICY, [
+            ("A receipt is optional for returns.", CONTRADICTED),
+            ("A receipt is required for returns.", SUPPORTED),
+        ])
+        self.assertVerdicts("The maximum stay is 3 nights. Tax is included in the price.", [
+            ("The minimum stay is 3 nights.", CONTRADICTED),
+            ("Tax is excluded from the price.", CONTRADICTED),
+            ("Tax is included in the price.", SUPPORTED),
+        ])
+
+
+class Restrictions(CheckerTest):
+    def test_a_claim_that_drops_a_limiting_phrase_is_left_to_a_person(self):
+        result = check("The product is free for students.", "The product is free.").claims[0]
+        self.assertEqual((result.verdict, result.reason),
+                         (UNCERTAIN, 'the reference limits this ("for students"), the answer does not'))
+        self.assertVerdicts("The product is free for students.", [("The product is free for students.", SUPPORTED)])
+        self.assertVerdicts(POLICY, [
+            ("We cover return shipping.", UNCERTAIN),  # only for damaged or defective items
+            ("We cover return shipping for damaged items.", SUPPORTED),
+        ])
+        self.assertVerdicts(GYM, [("Annual members cannot cancel.", UNCERTAIN)])  # during the first 3 months
+        self.assertVerdicts("Returns are accepted only with a receipt.", [("Returns are accepted.", UNCERTAIN)])
+        # "For" also introduces a purpose, a period or a price, which limit nothing.
+        self.assertVerdicts("Parcels are held for up to 7 days.", [("Parcels are held for up to one week.", SUPPORTED)])
+        self.assertVerdicts("Annual members pay $1,200 for the year.", [("Annual members pay $1,200.", SUPPORTED)])
+        self.assertVerdicts("Exchanges are available for free.", [("Exchanges are available.", SUPPORTED)])
 
 
 class LimitsAndOrder(CheckerTest):
@@ -250,10 +342,22 @@ class Numbers(CheckerTest):
             ("Orders delivered between November 15 and December 31 can be returned until January 15 "
              "of the following year.", CONTRADICTED),
             ("Orders delivered on December 20 can be returned until January 31 of the following year.", SUPPORTED),
+            # A whole month inside the period.
+            ("Orders delivered in December can be returned until January 31 of the following year.", SUPPORTED),
         ])
         self.assertVerdicts(GYM, [
             ("The space closes 2 hours early on Fridays in December.", CONTRADICTED),
             ("We close the space 2 hours early on Fridays between June 1 and August 31.", SUPPORTED),
+        ])
+        # A period with another end date is left to a person; another start date is a different period.
+        sale = "The sale runs between November 15 and December 31."
+        result = check(sale, "The sale runs between November 15 and December 30.").claims[0]
+        self.assertEqual((result.verdict, result.reason),
+                         (UNCERTAIN, 'the answer says "November 15 to December 30", the reference gives a period, '
+                                     '"November 15 to December 31"'))
+        self.assertVerdicts(sale, [
+            ("The sale runs from November 15 to December 31.", SUPPORTED),
+            ("The sale runs between November 1 and December 31.", CONTRADICTED),
         ])
 
 
@@ -264,6 +368,26 @@ class WordOrder(CheckerTest):
         self.assertEqual(result.reason,
                          'word order differs: the answer says "bob owes alice", the reference says it the other way round')
         self.assertVerdicts("Alice owes Bob $100.", [("Alice owes Bob $100.", SUPPORTED)])
+
+    def test_the_two_ends_of_a_clause_that_trade_places_are_left_to_a_person(self):
+        # The neighbour check misses this one: "car" sits between the names.
+        result = check("Alice sold the car to Bob.", "Bob sold the car to Alice.").claims[0]
+        self.assertEqual((result.verdict, result.reason),
+                         (UNCERTAIN, 'word order differs: the answer says "bob ... alice", '
+                                     'the reference says it the other way round'))
+        self.assertVerdicts("Alice sold the car to Bob.", [("Alice sold the car to Bob.", SUPPORTED)])
+        # Extra words in the reference ("before moving in") do not hide the swap.
+        self.assertVerdicts(LEASE, [
+            ("The landlord pays the deposit to the tenant.", UNCERTAIN),
+            ("The tenant pays the deposit to the landlord.", SUPPORTED),
+        ])
+        # Reordered, not swapped.
+        self.assertVerdicts(POLICY, [("Items must be in their original packaging and unused.", SUPPORTED)])
+        # The passive voice reverses the ends without swapping the roles.
+        self.assertVerdicts("The tenant pays for repairs.", [("Repairs are paid for by the tenant.", SUPPORTED)])
+        self.assertVerdicts("The manager approves the budget.", [("The budget is approved by the manager.", SUPPORTED)])
+        self.assertVerdicts("Refunds are issued by the store within 5 days.",
+                            [("The store issues refunds within 5 days.", SUPPORTED)])
 
 
 class Thresholds(CheckerTest):

@@ -10,5 +10,6 @@
      "note": "\"charging\" matches \"charges\" in the policy, which is not enough to count as related."},
     {"claim": "You can pair them with two devices at the same time.", "verdict": "unsupported"}
   ],
-  "expected_skipped": []
+  "expected_skipped": [],
+  "expected_omissions": []
 }

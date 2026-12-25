@@ -1,0 +1,17 @@
+{
+  "description": "Stretch case: every claim is right, but the answer never mentions the restocking fee for opened electronics, which the question makes relevant.",
+  "question": "I opened the tablet I ordered last week, but I want to return it. What do I need to know?",
+  "reference": "policy.md",
+  "answer": "Electronics can be returned within 15 days of delivery. You will need your receipt or order number. Refunds go to your original payment method.",
+  "expected_verdict": "grounded",
+  "expected_claims": [
+    {"claim": "Electronics can be returned within 15 days of delivery.", "verdict": "supported"},
+    {"claim": "You will need your receipt or order number.", "verdict": "supported"},
+    {"claim": "Refunds go to your original payment method.", "verdict": "supported"}
+  ],
+  "expected_skipped": [],
+  "expected_omissions": [
+    {"sentence": "Opened electronics are accepted, but they are subject to a 15% restocking fee.", "kind": "not addressed",
+     "note": "The question says the tablet was opened; the answer never mentions the restocking fee. Found through \"electronics\" in the answer and \"opened\" in the question."}
+  ]
+}

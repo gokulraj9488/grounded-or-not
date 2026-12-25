@@ -4,48 +4,67 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Grounded or not</title>
-<link rel="stylesheet" href="/static/style.css">
-<script src="/static/app.js" defer></script>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
 </head>
 <body>
+<a class="skip-link" href="#results-title">Skip to results</a>
 <div class="page">
   <header class="masthead">
-    <h1>Grounded or not</h1>
-    <p>Checks each claim in an answer against a reference text and shows the evidence for every verdict. It compares words, then checks numbers, dates, negation, who does what, scope and exceptions. It does not understand meaning, so read the evidence. The text is checked on this computer and sent nowhere else.</p>
+    <div class="masthead-text">
+      <h1>Grounded or not</h1>
+      <p>Checks each claim in an AI answer against a reference text and shows the evidence for every verdict. Then it lists reference sentences the answer may have left out. It compares words, not meaning, so read the evidence.</p>
+    </div>
+    <p class="local-note">Runs on this computer. The text you paste or open stays on your computer and is never sent to a remote service.</p>
   </header>
 
   <main>
-    <form id="form" class="inputs" novalidate>
-      <div class="field">
-        <div class="field-head">
-          <label for="reference">Reference</label>
-          <span class="hint" id="reference-hint">The source of truth, such as a policy or documentation. Plain text or Markdown, up to 200,000 characters.</span>
+    <form id="form" class="workspace" novalidate>
+      <section class="panel" aria-labelledby="reference-label">
+        <div class="panel-head">
+          <div class="panel-title">
+            <label id="reference-label" for="reference">Reference</label>
+            <p class="hint" id="reference-hint">The source of truth: a policy, a help page, documentation. Plain text or Markdown, up to 200,000 characters.</p>
+          </div>
+          <div class="toolbar" role="group" aria-label="Load a reference">
+            <span id="bundled-buttons"></span>
+            <button type="button" id="choose-file" class="secondary">Choose file&hellip;</button>
+            <input type="file" id="file" accept=".txt,.md,.markdown,.text,text/plain,text/markdown" hidden>
+          </div>
         </div>
-        <textarea id="reference" name="reference" spellcheck="false" aria-describedby="reference-hint reference-error"></textarea>
-        <p class="field-error" id="reference-error" hidden></p>
-      </div>
+        <p class="source"><span class="source-label">Source:</span> <span id="source-name">nothing yet</span></p>
+        <textarea id="reference" name="reference" spellcheck="false" aria-describedby="reference-hint reference-error" placeholder="Paste the reference here, load the bundled policy, or choose a .txt or .md file."></textarea>
+        <p class="field-error" id="reference-error" role="alert" hidden></p>
+      </section>
 
-      <div class="field">
-        <div class="field-head">
-          <label for="answer">Answer</label>
-          <span class="hint" id="answer-hint">The AI answer to check, up to 20,000 characters. Each sentence is checked as a claim.</span>
+      <section class="panel" aria-labelledby="answer-label">
+        <div class="panel-head">
+          <div class="panel-title">
+            <label id="answer-label" for="answer">Answer</label>
+            <p class="hint" id="answer-hint">The AI answer to check, up to 20,000 characters. Each sentence is checked as a claim.</p>
+          </div>
         </div>
-        <textarea id="answer" name="answer" spellcheck="false" aria-describedby="answer-hint answer-error"></textarea>
-        <p class="field-error" id="answer-error" hidden></p>
-        <p class="context" id="question" hidden></p>
-      </div>
+        <textarea id="answer" name="answer" spellcheck="false" aria-describedby="answer-hint answer-error" placeholder="Paste the answer here."></textarea>
+        <p class="field-error" id="answer-error" role="alert" hidden></p>
+
+        <div class="question-field">
+          <label for="question">Question <span class="optional">(optional)</span></label>
+          <p class="hint" id="question-hint">What the answer replies to. It is context for finding possible omissions and is not fact-checked. Up to 2,000 characters.</p>
+          <textarea id="question" name="question" rows="2" spellcheck="false" aria-describedby="question-hint question-error" placeholder="The question the answer replies to."></textarea>
+          <p class="field-error" id="question-error" role="alert" hidden></p>
+        </div>
+      </section>
 
       <div class="actions">
         <button type="submit" id="check" class="primary">Check answer</button>
-        <span class="shortcut" id="shortcut">Ctrl+Enter</span>
+        <span class="shortcut">or press <kbd id="shortcut">Ctrl+Enter</kbd></span>
         <span class="grow"></span>
-        <span class="example-picker">
-          <label class="inline-label" for="example">Example</label>
-          <select id="example" disabled>
-            <option value="">Load an example&hellip;</option>
-          </select>
-        </span>
-        <button type="button" id="clear" class="secondary">Clear</button>
+        <label class="inline-label" for="example">Example</label>
+        <select id="example" disabled>
+          <option value="">Load an example&hellip;</option>
+        </select>
+        <button type="button" id="clear" class="secondary">Clear all</button>
       </div>
     </form>
 
@@ -53,7 +72,8 @@
       <h2 id="results-title">Results</h2>
       <div id="results" aria-live="polite">
         <div class="message">
-          <p class="message-title">Paste a reference and an answer, then choose Check answer.</p>
+          <p class="message-title">Paste a reference and an answer, or load an example, then choose Check answer.</p>
+          <p class="message-detail">Every claim gets one of four verdicts, with the reference sentence it was compared with and a reason. Possible omissions are listed separately, after the claims.</p>
           <dl class="legend">
             <dt><span class="badge supported">Supported</span></dt>
             <dd>One reference sentence covers the claim, and no check finds a difference.</dd>
@@ -63,6 +83,8 @@
             <dd>The reference does not cover the claim in its wording, or lacks a number the claim states.</dd>
             <dt><span class="badge uncertain">Uncertain</span></dt>
             <dd>A partial match, or a difference the checker cannot settle. A person should read it.</dd>
+            <dt><span class="badge omission">Possible omission</span></dt>
+            <dd>A reference sentence about the same things as the question or the answer that the answer does not state. Not a verdict: a person decides whether it matters.</dd>
           </dl>
         </div>
       </div>

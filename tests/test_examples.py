@@ -1,6 +1,7 @@
 """Tests. ExampleCases runs the examples, as the brief asks. Rules and
 KnownLimitations pin behaviour that README.md describes, so a change to it is
-noticed. test_rules.py has the regression tests for each check."""
+noticed. test_rules.py has the regression tests for each check, and
+test_omissions.py the tests for possible omissions."""
 
 import json
 import re
@@ -21,13 +22,13 @@ POLICY = (EXAMPLES / "policy.md").read_text(encoding="utf-8-sig")
 class ExampleCases(unittest.TestCase):
     def test_every_example_gets_its_expected_verdicts(self):
         paths = sorted(EXAMPLES.glob("*.json"))
-        self.assertTrue({"supported", "unsupported", "mixed"} <= {p.stem for p in paths},
-                        "examples/ must contain supported.json, unsupported.json and mixed.json")
+        self.assertTrue({"supported", "unsupported", "mixed", "omission"} <= {p.stem for p in paths},
+                        "examples/ must contain supported.json, unsupported.json, mixed.json and omission.json")
         for path in paths:
             with self.subTest(example=path.stem):
                 case = json.loads(path.read_text(encoding="utf-8-sig"))
                 reference = (EXAMPLES / case["reference"]).read_text(encoding="utf-8-sig")
-                report = check(reference, case["answer"])
+                report = check(reference, case["answer"], case.get("question", ""))
 
                 # Every claim, in order, with the verdict written in the case file.
                 got = [(c.claim, c.verdict) for c in report.claims]
@@ -36,7 +37,11 @@ class ExampleCases(unittest.TestCase):
                 self.assertEqual(report.verdict, case["expected_verdict"])
                 self.assertEqual(report.skipped, case["expected_skipped"])
 
-                # The three required cases must really show what their names say.
+                # Every possible omission, in reference order, with its kind.
+                self.assertEqual([(o.sentence, o.kind) for o in report.omissions],
+                                 [(e["sentence"], e["kind"]) for e in case["expected_omissions"]])
+
+                # The required cases must really show what their names say.
                 verdicts = {c.verdict for c in report.claims}
                 if path.stem == "supported":
                     self.assertEqual(verdicts, {SUPPORTED})
@@ -44,6 +49,9 @@ class ExampleCases(unittest.TestCase):
                     self.assertEqual(verdicts, {UNSUPPORTED})
                 elif path.stem == "mixed":
                     self.assertTrue({SUPPORTED, UNSUPPORTED} <= verdicts, verdicts)
+                elif path.stem == "omission":
+                    self.assertEqual(verdicts, {SUPPORTED})  # nothing wrong is said; something is left out
+                    self.assertTrue(report.omissions)
 
     def test_readme_command_prints_the_output_shown_in_the_readme(self):
         result = subprocess.run(
@@ -129,17 +137,15 @@ class KnownLimitations(unittest.TestCase):
     """
 
     def test_wrong_verdicts_listed_in_readme(self):
-        label = "A prepaid return label costs $6.95, which is added to the refund."
+        label = "A prepaid return label costs $6.95, which is refunded."
         cases = [
             # (reference, answer, verdict the checker gives today, the verdict a person would give)
             (POLICY, label, SUPPORTED,
              "contradicted: the policy says the $6.95 is deducted from the refund"),
             (POLICY, "Your money goes back to the card you paid with.", UNSUPPORTED,
              "supported: a paraphrase of 'Refunds are issued to the original payment method.'"),
-            ("Alice sold the car to Bob.", "Bob sold the car to Alice.", SUPPORTED,
-             "contradicted: seller and buyer are swapped"),
-            ("The product is free for students.", "The product is free.", SUPPORTED,
-             "not supported: it is free only for students"),
+            ("The caretaker repairs the elevator and the main door.", "You repair the elevator.", SUPPORTED,
+             "contradicted: the caretaker does, but 'caretaker' is not a word the who check knows"),
         ]
         for reference, answer, verdict_today, right_verdict in cases:
             with self.subTest(answer=answer, right_verdict=right_verdict):
@@ -148,7 +154,7 @@ class KnownLimitations(unittest.TestCase):
         # The README quotes the evidence and the reason for the first case.
         result = check(POLICY, label).claims[0]
         self.assertEqual(result.evidence, "A prepaid return label costs $6.95, which is deducted from the refund.")
-        self.assertEqual(result.reason, '77% of key terms found (not found: "added"); no check found a difference')
+        self.assertEqual(result.reason, "all key terms found; no check found a difference")
 
 
 if __name__ == "__main__":

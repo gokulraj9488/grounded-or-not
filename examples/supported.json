@@ -11,5 +11,6 @@
     {"claim": "Once we receive the item, your refund is processed within 5-7 business days.", "verdict": "supported"},
     {"claim": "The refund goes to your original payment method.", "verdict": "supported"}
   ],
-  "expected_skipped": ["Yes."]
+  "expected_skipped": ["Yes."],
+  "expected_omissions": []
 }

@@ -12,5 +12,6 @@
     {"claim": "Original shipping charges are refundable as well.", "verdict": "contradicted",
      "note": "The policy says they are not refundable."}
   ],
-  "expected_skipped": []
+  "expected_skipped": [],
+  "expected_omissions": []
 }
