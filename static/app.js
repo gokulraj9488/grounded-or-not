@@ -383,16 +383,23 @@ async function checkInBrowser(payload) {
 
 async function loadExamples() {
   try {
-    const response = await fetch("/api/examples");
-    if (response.ok) {
-      examples = await response.json();
-    } else if (response.status === 404) {
+    const isLocalServer = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+    if (!isLocalServer) {
       browserOnly = true;
       const staticResponse = await fetch(new URL("examples.json", document.baseURI));
       if (!staticResponse.ok) return;
       examples = await staticResponse.json();
     } else {
-      return;
+      const response = await fetch("/api/examples");
+      if (!response.ok) {
+        if (response.status !== 404) return;
+        browserOnly = true;
+        const staticResponse = await fetch(new URL("examples.json", document.baseURI));
+        if (!staticResponse.ok) return;
+        examples = await staticResponse.json();
+      } else {
+        examples = await response.json();
+      }
     }
   } catch (err) {
     return;  // the buttons stay absent and the menu disabled; pasted text still works
